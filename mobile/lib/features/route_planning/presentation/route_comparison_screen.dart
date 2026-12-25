@@ -40,11 +40,19 @@ class _RouteComparisonScreenState extends ConsumerState<RouteComparisonScreen> {
     );
   }
 
+  @override
+  void dispose() {
+    _mapCtrl = null;
+    super.dispose();
+  }
+
   Future<void> _drawPlanOnMap(RoutePlanResultModel plan) async {
     final ctrl = _mapCtrl;
-    if (ctrl == null || plan.candidates.isEmpty) return;
+    if (!mounted || ctrl == null || plan.candidates.isEmpty) return;
     await ctrl.clearLines();
+    if (!mounted || _mapCtrl == null) return;
     await ctrl.clearCircles();
+    if (!mounted || _mapCtrl == null) return;
 
     final selected = _activeCandidate(plan);
     // Draw non-selected alternatives first (amber)
@@ -98,6 +106,7 @@ class _RouteComparisonScreenState extends ConsumerState<RouteComparisonScreen> {
     }
 
     for (final stop in selected.stops) {
+      if (!mounted || _mapCtrl == null) return;
       await ctrl.addCircle(
         CircleOptions(
           geometry: LatLng(stop.station.latitude, stop.station.longitude),
@@ -118,6 +127,10 @@ class _RouteComparisonScreenState extends ConsumerState<RouteComparisonScreen> {
     });
     try {
       final vehicle = ref.read(selectedVehicleProvider);
+      if (vehicle == null) {
+        if (mounted) context.push('/vehicles');
+        return;
+      }
       final updated = await ref.read(apiRepositoryProvider).planRoutes(
             origin: plan.origin,
             destination: plan.destination,
@@ -141,6 +154,10 @@ class _RouteComparisonScreenState extends ConsumerState<RouteComparisonScreen> {
     });
     try {
       final vehicle = ref.read(selectedVehicleProvider);
+      if (vehicle == null) {
+        if (mounted) context.push('/vehicles');
+        return;
+      }
       final trip = await ref.read(apiRepositoryProvider).startTrip(
             origin: plan.origin,
             destination: plan.destination,
@@ -163,13 +180,13 @@ class _RouteComparisonScreenState extends ConsumerState<RouteComparisonScreen> {
     final plan = ref.watch(activePlanProvider);
     final vehicle = ref.watch(selectedVehicleProvider);
 
-    if (plan == null || plan.candidates.isEmpty) {
+    if (plan == null || plan.candidates.isEmpty || vehicle == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Select Route')),
         body: Center(
           child: FilledButton(
             onPressed: () => context.go('/plan'),
-            child: const Text('Choose Origin & Destination'),
+            child: const Text('Choose Vehicle & Destination'),
           ),
         ),
       );
@@ -186,20 +203,24 @@ class _RouteComparisonScreenState extends ConsumerState<RouteComparisonScreen> {
 
     final statusLabel = selected.feasibilityStatus == 'infeasible'
         ? 'Insufficient range (${selected.remainingEnergy.toStringAsFixed(1)} ${selected.energyUnit})'
-        : '${remPct.round()}% at destination';
+        : (vehicle.powertrain == 'electric'
+            ? '${remPct.round()}% at destination'
+            : '${selected.remainingEnergy.toStringAsFixed(1)} L at destination');
 
     return Scaffold(
       body: Stack(
         children: [
-          MapLibreMap(
-            styleString: AppConfig.mapStyleForBrightness(Theme.of(context).brightness),
-            compassEnabled: false,
-            initialCameraPosition: CameraPosition(
-              target: LatLng(plan.origin.lat, plan.origin.lon),
-              zoom: 12.6,
+          RepaintBoundary(
+            child: MapLibreMap(
+              styleString: AppConfig.mapStyleForBrightness(Theme.of(context).brightness),
+              compassEnabled: false,
+              initialCameraPosition: CameraPosition(
+                target: LatLng(plan.origin.lat, plan.origin.lon),
+                zoom: 13.5,
+              ),
+              onMapCreated: (ctrl) => _mapCtrl = ctrl,
+              onStyleLoadedCallback: () => _drawPlanOnMap(plan),
             ),
-            onMapCreated: (ctrl) => _mapCtrl = ctrl,
-            onStyleLoadedCallback: () => _drawPlanOnMap(plan),
           ),
 
           // Top floating translucent header + preference tabs

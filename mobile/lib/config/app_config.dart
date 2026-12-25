@@ -35,5 +35,5 @@ class AppConfig {
   /// Default map focus center (Shivajinagar, Pune)
   static const double defaultLat = 18.5308;
   static const double defaultLon = 73.8475;
-  static const double defaultZoom = 12.6;
+  static const double defaultZoom = 14.5;
 }

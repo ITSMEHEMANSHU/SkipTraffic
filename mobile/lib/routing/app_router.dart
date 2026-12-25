@@ -2,6 +2,7 @@ import 'package:go_router/go_router.dart';
 
 import '../features/authentication/presentation/auth_screen.dart';
 import '../features/navigation/presentation/navigation_screen.dart';
+import '../features/route_planning/presentation/place_search_screen.dart';
 import '../features/route_planning/presentation/route_comparison_screen.dart';
 import '../features/route_planning/presentation/route_planner_screen.dart';
 import '../features/stations/presentation/stations_screen.dart';
@@ -14,6 +15,13 @@ final appRouter = GoRouter(
     GoRoute(
       path: '/plan',
       builder: (context, state) => const RoutePlannerScreen(),
+    ),
+    GoRoute(
+      path: '/search',
+      builder: (context, state) {
+        final extra = state.extra as Map<String, double>?;
+        return PlaceSearchScreen(biasLat: extra?['lat'], biasLon: extra?['lon']);
+      },
     ),
     GoRoute(
       path: '/vehicles',

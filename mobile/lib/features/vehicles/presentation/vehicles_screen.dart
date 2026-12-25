@@ -15,17 +15,17 @@ class VehiclesScreen extends ConsumerStatefulWidget {
 }
 
 class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
-  late String _category;
-  late double _levelPct;
-  late double _reservePct;
+  String _category = 'electric_two_wheeler';
+  double _batteryPct = 50.0;
+  double _fuelLitres = 5.0;
+  double _reservePct = 15.0;
+
   late TextEditingController _makeCtrl;
   late TextEditingController _modelCtrl;
   late TextEditingController _capacityCtrl;
   late TextEditingController _effCtrl;
 
-  List<String> _connectors = ['Type2', 'Indian 15A'];
-  List<String> _fuels = ['petrol'];
-  bool _showAdvanced = false;
+  String? _editingVehicleId;
   bool _saving = false;
   bool _loadingRemote = false;
   List<VehicleModel> _savedVehicles = const [];
@@ -36,21 +36,21 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
     ('petrol_two_wheeler', 'Petrol Bike'),
     ('electric_car', 'EV Car'),
     ('petrol_car', 'Petrol Car'),
+    ('diesel_car', 'Diesel Car'),
   ];
+
+  bool get _isElectric => _category.startsWith('electric_');
+  bool get _isDiesel => _category == 'diesel_car';
+  String get _powertrain => _isElectric ? 'electric' : (_isDiesel ? 'diesel' : 'petrol');
 
   @override
   void initState() {
     super.initState();
-    final active = ref.read(selectedVehicleProvider);
-    _category = active.category;
-    _levelPct = active.levelPct.clamp(1.0, 100.0);
-    _reservePct = active.reserveThresholdPct.clamp(5.0, 40.0);
-    _makeCtrl = TextEditingController(text: active.manufacturer);
-    _modelCtrl = TextEditingController(text: active.modelName);
-    _capacityCtrl = TextEditingController(text: active.capacity.toString());
-    _effCtrl = TextEditingController(text: active.efficiencyValue.toString());
-    _connectors = List<String>.from(active.evConnectors);
-    _fuels = List<String>.from(active.compatibleFuels);
+    // Start with blank inputs for adding a new vehicle; tap Edit on a saved card to pre-fill.
+    _makeCtrl = TextEditingController();
+    _modelCtrl = TextEditingController();
+    _capacityCtrl = TextEditingController();
+    _effCtrl = TextEditingController();
     _loadRemoteVehicles();
   }
 
@@ -60,7 +60,7 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
       final list = await ref.read(apiRepositoryProvider).listVehicles();
       if (mounted) setState(() => _savedVehicles = list);
     } catch (_) {
-      // Backend DB may not be running; keep preset & local selection working
+      // Backend DB may not be reachable yet
     } finally {
       if (mounted) setState(() => _loadingRemote = false);
     }
@@ -75,64 +75,102 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
     super.dispose();
   }
 
-  bool get _isElectric => _category.startsWith('electric_');
-
   void _selectCategory(String category) {
-    final preset = defaultPresetForCategory(category);
     setState(() {
+      _editingVehicleId = null;
       _category = category;
-      _makeCtrl.text = preset.manufacturer;
-      _modelCtrl.text = preset.modelName;
-      _capacityCtrl.text = preset.capacity.toString();
-      _effCtrl.text = preset.efficiencyValue.toString();
-      _levelPct = preset.levelPct;
-      _reservePct = preset.reserveThresholdPct;
-      _connectors = List<String>.from(preset.evConnectors);
-      _fuels = List<String>.from(preset.compatibleFuels);
+      _makeCtrl.clear();
+      _modelCtrl.clear();
+      _capacityCtrl.clear();
+      _effCtrl.clear();
+      _batteryPct = 50.0;
+      _fuelLitres = 0.0;
+      _reservePct = 15.0;
       _statusMsg = null;
     });
   }
 
-  VehicleModel _buildDraftVehicle() {
-    final cap = double.tryParse(_capacityCtrl.text) ?? 40.0;
-    final eff = double.tryParse(_effCtrl.text) ?? (_isElectric ? 0.145 : 20.0);
-    final currentLevel = (cap * (_levelPct / 100.0)).clamp(0.0, cap);
+  void _loadForEdit(VehicleModel v) {
+    setState(() {
+      _editingVehicleId = v.id;
+      _category = v.category;
+      _makeCtrl.text = v.manufacturer;
+      _modelCtrl.text = v.modelName;
+      _capacityCtrl.text = v.capacity.toString();
+      _effCtrl.text = v.efficiencyValue.toString();
+      _reservePct = v.reserveThresholdPct.clamp(5.0, 40.0);
+      if (v.powertrain == 'electric') {
+        _batteryPct = v.levelPct.clamp(1.0, 100.0);
+      } else {
+        _fuelLitres = v.currentLevel.clamp(0.0, v.capacity);
+      }
+      _statusMsg = null;
+    });
+  }
+
+  VehicleModel? _buildValidatedVehicle() {
+    final make = _makeCtrl.text.trim();
+    final model = _modelCtrl.text.trim();
+    final cap = double.tryParse(_capacityCtrl.text) ?? 0.0;
+    final eff = double.tryParse(_effCtrl.text) ?? 0.0;
+
+    if (make.isEmpty || model.isEmpty || cap <= 0 || eff <= 0) {
+      return null;
+    }
+
+    final currentLevel = _isElectric
+        ? (cap * (_batteryPct / 100.0)).clamp(0.0, cap)
+        : _fuelLitres.clamp(0.0, cap);
 
     return VehicleModel(
+      id: _editingVehicleId,
       category: _category,
-      powertrain: _isElectric ? 'electric' : 'petrol',
-      manufacturer: _makeCtrl.text.trim().isEmpty ? 'SkipTraffic' : _makeCtrl.text.trim(),
-      modelName: _modelCtrl.text.trim().isEmpty ? vehicleShortLabel(_category) : _modelCtrl.text.trim(),
+      powertrain: _powertrain,
+      manufacturer: make,
+      modelName: model,
       capacity: cap,
       currentLevel: double.parse(currentLevel.toStringAsFixed(2)),
       efficiencyValue: eff,
       efficiencyUnit: _isElectric ? 'kWh/km' : 'km/L',
       reserveThresholdPct: _reservePct.roundToDouble(),
-      evConnectors: _isElectric ? _connectors : const [],
-      compatibleFuels: _isElectric ? const [] : _fuels,
+      evConnectors: _category == 'electric_car'
+          ? const ['CCS2', 'Type2']
+          : (_category == 'electric_two_wheeler'
+              ? const ['Type2', 'Indian 15A']
+              : const []),
+      compatibleFuels: _isElectric ? const [] : [_powertrain],
       maxChargingKw: _category == 'electric_car' ? 30.0 : (_isElectric ? 3.3 : null),
     );
   }
 
   Future<void> _saveVehicle() async {
-    final draft = _buildDraftVehicle();
+    final draft = _buildValidatedVehicle();
+    if (draft == null) {
+      setState(() {
+        _statusMsg =
+            'Enter Make, Model, positive ${_isElectric ? "Battery (kWh)" : "Tank (L)"}, and ${_isElectric ? "Usage (kWh/km)" : "Mileage (km/L)"}.';
+      });
+      return;
+    }
+
     setState(() {
       _saving = true;
       _statusMsg = null;
     });
 
     try {
-      final created = await ref.read(apiRepositoryProvider).createVehicle(draft);
-      ref.read(selectedVehicleProvider.notifier).select(created);
+      final api = ref.read(apiRepositoryProvider);
+      final saved = draft.id != null
+          ? await api.updateVehicle(draft)
+          : await api.createVehicle(draft);
+      ref.read(selectedVehicleProvider.notifier).select(saved);
+      ref.invalidate(savedVehiclesProvider);
       if (mounted) context.pop();
-    } catch (_) {
-      // Backend DB might not be configured yet; preserve profile locally so planning works
+    } catch (e) {
       ref.read(selectedVehicleProvider.notifier).select(draft);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Vehicle profile applied locally (Supabase DB sync unavailable).'),
-          ),
+          SnackBar(content: Text('Applied locally (DB save failed: $e)')),
         );
         context.pop();
       }
@@ -144,8 +182,18 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
   @override
   Widget build(BuildContext context) {
     final tokens = SkipTrafficTheme.tokens(context);
-    final draft = _buildDraftVehicle();
-    final estRangeKm = computeEstimatedUsableKm(draft);
+    final capVal = double.tryParse(_capacityCtrl.text) ?? 0.0;
+    final effVal = double.tryParse(_effCtrl.text) ?? 0.0;
+    final sliderMaxFuel = capVal > 0 ? capVal : 60.0;
+    final clampedFuel = _fuelLitres.clamp(0.0, sliderMaxFuel);
+
+    double estUsableKm = 0.0;
+    if (capVal > 0 && effVal > 0) {
+      final cur = _isElectric ? capVal * (_batteryPct / 100.0) : clampedFuel;
+      final reserve = capVal * (_reservePct / 100.0);
+      final usable = (cur - reserve).clamp(0.0, capVal);
+      estUsableKm = _isElectric ? usable / effVal : usable * effVal;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -162,6 +210,70 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (_loadingRemote)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: LinearProgressIndicator(minHeight: 2),
+            )
+          else if (_savedVehicles.isNotEmpty) ...[
+            Text('Your Vehicles', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            ..._savedVehicles.map(
+              (v) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: ref.watch(selectedVehicleProvider)?.id == v.id
+                        ? tokens.electricTeal
+                        : tokens.outlineVariant,
+                    width: ref.watch(selectedVehicleProvider)?.id == v.id ? 1.8 : 1,
+                  ),
+                ),
+                child: ListTile(
+                  leading: VehicleThumb(category: v.category, size: 40, radius: 10),
+                  title: Text(v.displayName),
+                  subtitle: Text('${formatVehicleLevel(v)} · ${vehicleShortLabel(v.category)}'),
+                  onTap: () {
+                    ref.read(selectedVehicleProvider.notifier).select(v);
+                    if (context.canPop()) context.pop();
+                  },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 19),
+                        tooltip: 'Edit',
+                        onPressed: () => _loadForEdit(v),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.delete_outline, size: 19, color: tokens.redCongestion),
+                        tooltip: 'Delete',
+                        onPressed: v.id == null
+                            ? null
+                            : () async {
+                                try {
+                                  await ref.read(apiRepositoryProvider).deleteVehicle(v.id!);
+                                  if (ref.read(selectedVehicleProvider)?.id == v.id) {
+                                    ref.read(selectedVehicleProvider.notifier).select(null);
+                                  }
+                                  ref.invalidate(savedVehiclesProvider);
+                                  await _loadRemoteVehicles();
+                                } catch (e) {
+                                  if (mounted) {
+                                    setState(() => _statusMsg = 'Delete failed: $e');
+                                  }
+                                }
+                              },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           Text('Select Vehicle Type', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 10),
           GridView.count(
@@ -186,16 +298,16 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
                       width: selected ? 2 : 1,
                     ),
                   ),
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(10),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      VehicleThumb(category: cat, size: 58, radius: 14),
+                      VehicleThumb(category: cat, size: 54, radius: 14),
                       const SizedBox(height: 8),
                       Text(
                         label,
                         style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontSize: 15,
+                              fontSize: 14,
                               color: selected
                                   ? tokens.onSecondaryContainer
                                   : Theme.of(context).colorScheme.onSurface,
@@ -207,7 +319,59 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
               );
             }).toList(),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _makeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Make (e.g. Tata)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _modelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Model',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _capacityCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: _isElectric ? 'Battery (kWh)' : 'Tank Capacity (L)',
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _effCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: _isElectric ? 'Usage (kWh/km)' : 'Mileage (km/L)',
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -219,17 +383,31 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Battery / Fuel Level: ${_levelPct.round()}% (Est. ${estRangeKm.round()} km)',
+                  _isElectric
+                      ? 'Battery Level: ${_batteryPct.round()}% (Est. ${estUsableKm.round()} km)'
+                      : 'Fuel Level: ${clampedFuel.toStringAsFixed(1)} L'
+                          '${capVal > 0 ? " / ${capVal.toStringAsFixed(1)} L" : ""}'
+                          ' (Est. ${estUsableKm.round()} km)',
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
-                Slider(
-                  value: _levelPct,
-                  min: 5,
-                  max: 100,
-                  activeColor: tokens.electricTeal,
-                  inactiveColor: tokens.surfaceContainerHigh,
-                  onChanged: (v) => setState(() => _levelPct = v),
-                ),
+                if (_isElectric)
+                  Slider(
+                    value: _batteryPct,
+                    min: 5,
+                    max: 100,
+                    activeColor: tokens.electricTeal,
+                    inactiveColor: tokens.surfaceContainerHigh,
+                    onChanged: (v) => setState(() => _batteryPct = v),
+                  )
+                else
+                  Slider(
+                    value: clampedFuel,
+                    min: 0.0,
+                    max: sliderMaxFuel,
+                    activeColor: tokens.electricTeal,
+                    inactiveColor: tokens.surfaceContainerHigh,
+                    onChanged: (v) => setState(() => _fuelLitres = v),
+                  ),
                 const SizedBox(height: 6),
                 Text(
                   'Reserve Buffer: ${_reservePct.round()}% (Low Range Warning)',
@@ -246,9 +424,9 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Text('Compatibility', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -264,116 +442,20 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
               _CompatibilityChip(
                 icon: Icons.local_gas_station,
                 label: 'Petrol',
-                selected: !_isElectric,
-                onTap: () {
-                  if (_isElectric) _selectCategory('petrol_two_wheeler');
-                },
+                selected: _powertrain == 'petrol',
+                onTap: () => _selectCategory('petrol_car'),
+              ),
+              _CompatibilityChip(
+                icon: Icons.local_gas_station_outlined,
+                label: 'Diesel',
+                selected: _powertrain == 'diesel',
+                onTap: () => _selectCategory('diesel_car'),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          InkWell(
-            onTap: () => setState(() => _showAdvanced = !_showAdvanced),
-            child: Row(
-              children: [
-                Text(
-                  'Vehicle Specs (${_makeCtrl.text} ${_modelCtrl.text})',
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: tokens.onSurfaceVariant),
-                ),
-                Icon(
-                  _showAdvanced ? Icons.expand_less : Icons.expand_more,
-                  size: 18,
-                  color: tokens.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-          if (_showAdvanced) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _makeCtrl,
-                    decoration: const InputDecoration(labelText: 'Make', border: OutlineInputBorder()),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _modelCtrl,
-                    decoration: const InputDecoration(labelText: 'Model', border: OutlineInputBorder()),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _capacityCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: _isElectric ? 'Capacity (kWh)' : 'Tank (L)',
-                      border: const OutlineInputBorder(),
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _effCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: _isElectric ? 'Usage (kWh/km)' : 'Mileage (km/L)',
-                      border: const OutlineInputBorder(),
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-              ],
-            ),
-          ],
           if (_statusMsg != null) ...[
             const SizedBox(height: 10),
             Text(_statusMsg!, style: TextStyle(color: tokens.amberWarning)),
-          ],
-          if (_loadingRemote)
-            const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: LinearProgressIndicator(minHeight: 2),
-            )
-          else if (_savedVehicles.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text('Saved on Server', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            ..._savedVehicles.map(
-              (v) => Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: tokens.outlineVariant),
-                ),
-                child: ListTile(
-                  leading: VehicleThumb(category: v.category, size: 38, radius: 10),
-                  title: Text(v.displayName),
-                  subtitle: Text('${v.currentLevel}/${v.capacity} ${v.energyUnit}'),
-                  trailing: TextButton(
-                    onPressed: () {
-                      ref.read(selectedVehicleProvider.notifier).select(v);
-                      if (context.canPop()) context.pop();
-                    },
-                    child: const Text('Use'),
-                  ),
-                ),
-              ),
-            ),
           ],
         ],
       ),
@@ -385,7 +467,11 @@ class _VehiclesScreenState extends ConsumerState<VehiclesScreen> {
             child: FilledButton(
               style: FilledButton.styleFrom(shape: const StadiumBorder()),
               onPressed: _saving ? null : _saveVehicle,
-              child: Text(_saving ? 'Saving...' : 'Save Vehicle'),
+              child: Text(
+                _saving
+                    ? 'Saving...'
+                    : (_editingVehicleId != null ? 'Update Vehicle' : 'Save Vehicle'),
+              ),
             ),
           ),
         ),

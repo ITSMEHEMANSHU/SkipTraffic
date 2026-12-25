@@ -40,17 +40,31 @@ class SkipTrafficApiRepository {
     }
   }
 
-  Future<List<GeoPointModel>> geocodeSearch(String query) async {
+  Future<List<GeoPointModel>> geocodeSearch(
+    String query, {
+    int limit = 10,
+    double? biasLat,
+    double? biasLon,
+  }) async {
     try {
-      final res = await _dio.get('$_v1/geocode/search', queryParameters: {'q': query, 'limit': 5});
+      final res = await _dio.get('$_v1/geocode/search', queryParameters: {
+        'q': query,
+        'limit': limit,
+        'lat': ?biasLat,
+        'lon': ?biasLon,
+      });
       final results = res.data['results'] as List<dynamic>? ?? const [];
-      return results
-          .map((e) => GeoPointModel(
-                lat: (e['latitude'] as num).toDouble(),
-                lon: (e['longitude'] as num).toDouble(),
-                label: (e['display_name'] ?? e['name']) as String?,
-              ))
-          .toList();
+      return results.map((e) {
+        final name = (e['name'] ?? '').toString().trim();
+        final display = (e['display_name'] ?? name).toString().trim();
+        final subtitle = display != name && display.isNotEmpty ? display : null;
+        return GeoPointModel(
+          lat: (e['latitude'] as num).toDouble(),
+          lon: (e['longitude'] as num).toDouble(),
+          label: name.isNotEmpty ? name : display,
+          subtitle: subtitle,
+        );
+      }).toList();
     } catch (e) {
       throw _mapError(e);
     }
@@ -70,6 +84,25 @@ class SkipTrafficApiRepository {
   Future<VehicleModel> createVehicle(VehicleModel vehicle) async {
     try {
       final res = await _dio.post('$_v1/vehicles', data: vehicle.toCreateJson());
+      return VehicleModel.fromJson(res.data as Map<String, dynamic>);
+    } catch (e) {
+      throw _mapError(e);
+    }
+  }
+
+  Future<VehicleModel> updateVehicle(VehicleModel vehicle) async {
+    if (vehicle.id == null) {
+      throw const ApiException(code: 'missing_id', message: 'Cannot update unsaved vehicle.');
+    }
+    try {
+      final res = await _dio.put('$_v1/vehicles/${vehicle.id}', data: {
+        'current_level': vehicle.currentLevel,
+        'efficiency_value': vehicle.efficiencyValue,
+        'reserve_threshold_pct': vehicle.reserveThresholdPct,
+        'ev_connectors': vehicle.evConnectors,
+        'compatible_fuels': vehicle.compatibleFuels,
+        if (vehicle.maxChargingKw != null) 'max_charging_kw': vehicle.maxChargingKw,
+      });
       return VehicleModel.fromJson(res.data as Map<String, dynamic>);
     } catch (e) {
       throw _mapError(e);

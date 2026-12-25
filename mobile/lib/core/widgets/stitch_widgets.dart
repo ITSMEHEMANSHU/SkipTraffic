@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../../config/theme.dart';
@@ -11,6 +9,7 @@ String vehicleAssetPath(String category) {
       return 'assets/images/petrol_bike.png';
     case 'electric_car':
       return 'assets/images/ev_car.png';
+    case 'diesel_car':
     case 'petrol_car':
       return 'assets/images/petrol_car.png';
     case 'electric_two_wheeler':
@@ -25,12 +24,23 @@ String vehicleShortLabel(String category) {
       return 'Petrol Bike';
     case 'electric_car':
       return 'EV Car';
+    case 'diesel_car':
+      return 'Diesel Car';
     case 'petrol_car':
       return 'Petrol Car';
     case 'electric_two_wheeler':
     default:
       return 'E-Scooter';
   }
+}
+
+/// Formats energy level per user preference:
+/// EV -> battery percentage (%), Petrol / Diesel -> litres (L).
+String formatVehicleLevel(VehicleModel v) {
+  if (v.powertrain == 'electric') {
+    return '${v.levelPct.round()}%';
+  }
+  return '${v.currentLevel.toStringAsFixed(1)} L';
 }
 
 double computeEstimatedUsableKm(VehicleModel v) {
@@ -43,6 +53,8 @@ double computeEstimatedUsableKm(VehicleModel v) {
   return usable * v.efficiencyValue;
 }
 
+/// Crisp translucent Stitch surface WITHOUT BackdropFilter blur so Android keeps
+/// smooth 60 FPS over the GPU MapLibre platform view.
 class StitchGlassSurface extends StatelessWidget {
   final Widget child;
   final BorderRadius borderRadius;
@@ -64,31 +76,25 @@ class StitchGlassSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = SkipTrafficTheme.tokens(context);
-    final bg = backgroundColor ?? tokens.surfaceContainerLow.withValues(alpha: 0.88);
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: borderRadius,
-            border: Border.all(
-              color: borderColor ?? tokens.outlineVariant,
-              width: borderWidth,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.22),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: child,
+    final bg = backgroundColor ?? tokens.surfaceContainerLow.withValues(alpha: 0.94);
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: borderRadius,
+        border: Border.all(
+          color: borderColor ?? tokens.outlineVariant,
+          width: borderWidth,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.24),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
+      child: child,
     );
   }
 }
@@ -125,7 +131,7 @@ class VehicleThumb extends StatelessWidget {
 
 class FeasibilityPill extends StatelessWidget {
   final String text;
-  final String status; // feasible | feasible_with_stops | infeasible
+  final String status; // feasible | feasible_with_stops | infeasible | warning
 
   const FeasibilityPill({
     super.key,
@@ -194,7 +200,7 @@ class SpatialFloatingTag extends StatelessWidget {
     final content = StitchGlassSurface(
       borderRadius: BorderRadius.circular(999),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      backgroundColor: backgroundColor ?? tokens.surfaceContainerLow.withValues(alpha: 0.92),
+      backgroundColor: backgroundColor ?? tokens.surfaceContainerLow.withValues(alpha: 0.96),
       borderColor: borderColor ?? tokens.electricTeal,
       borderWidth: 1.4,
       child: Row(

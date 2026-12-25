@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -19,28 +17,23 @@ class RoutePlannerScreen extends ConsumerStatefulWidget {
 }
 
 class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
-  final _searchCtrl = TextEditingController();
-  Timer? _searchDebounce;
-  int _searchRequestId = 0;
-  bool _searching = false;
   MapLibreMapController? _mapCtrl;
   GeoPointModel? _origin;
   GeoPointModel? _destination;
   bool _loading = false;
+  bool _stationsShown = false;
   String? _error;
-  List<GeoPointModel> _suggestions = [];
 
-  static const _quickCategories = [
-    ('electric_two_wheeler', 'EV Scooter', Icons.bolt),
-    ('petrol_two_wheeler', 'Petrol Bike', Icons.two_wheeler),
-    ('electric_car', 'EV Car', Icons.battery_charging_full),
-    ('petrol_car', 'Petrol Car', Icons.directions_car),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    // Pre-fetch saved DB vehicles in background without auto-selecting any default
+    Future.microtask(() => ref.read(savedVehiclesProvider.future));
+  }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _searchCtrl.dispose();
+    _mapCtrl = null;
     super.dispose();
   }
 
@@ -55,101 +48,87 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
       final point = GeoPointModel(lat: loc.lat, lon: loc.lon, label: 'Current Location');
       if (!mounted) return;
       setState(() => _origin = point);
-      await _mapCtrl?.animateCamera(
-        CameraUpdate.newLatLngZoom(LatLng(loc.lat, loc.lon), 13.8),
+      final ctrl = _mapCtrl;
+      if (ctrl == null) return;
+      await ctrl.animateCamera(
+        CameraUpdate.newLatLngZoom(LatLng(loc.lat, loc.lon), AppConfig.defaultZoom),
       );
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
   }
 
-  void _onSearchChanged(String value) {
-    _searchDebounce?.cancel();
-    final trimmed = value.trim();
-    if (trimmed.length < 3) {
-      _searchRequestId++;
-      setState(() {
-        _destination = null;
-        _suggestions = [];
-        _searching = false;
-      });
-      return;
-    }
-    setState(() => _destination = null);
-    _searchDebounce = Timer(const Duration(milliseconds: 400), () {
-      _searchPlaces(trimmed);
-    });
-  }
-
-  Future<void> _searchPlaces(String query) async {
-    _searchDebounce?.cancel();
-    final trimmed = query.trim();
-    if (trimmed.length < 3) {
-      _searchRequestId++;
-      setState(() {
-        _suggestions = [];
-        _searching = false;
-      });
-      return;
-    }
-    final requestId = ++_searchRequestId;
-    setState(() => _searching = true);
-    try {
-      final results = await ref.read(apiRepositoryProvider).geocodeSearch(trimmed);
-      if (mounted && requestId == _searchRequestId) {
-        setState(() {
-          _suggestions = results;
-          _searching = false;
-          _error = null;
-        });
-      }
-    } catch (e) {
-      if (mounted && requestId == _searchRequestId) {
-        setState(() {
-          _searching = false;
-          _error = 'Search unavailable: $e';
-        });
-      }
-    }
-  }
-
-  Future<void> _selectDestination(GeoPointModel place) async {
-    _searchDebounce?.cancel();
-    _searchRequestId++;
+  Future<void> _openPlaceSearch() async {
+    final result = await context.push<GeoPointModel>(
+      '/search',
+      extra: _origin != null
+          ? {'lat': _origin!.lat, 'lon': _origin!.lon}
+          : {'lat': AppConfig.defaultLat, 'lon': AppConfig.defaultLon},
+    );
+    if (!mounted || result == null) return;
     setState(() {
-      _destination = place;
-      _searchCtrl.text = place.label ?? '${place.lat.toStringAsFixed(4)}, ${place.lon.toStringAsFixed(4)}';
-      _suggestions = [];
-      _searching = false;
+      _destination = result;
       _error = null;
     });
-    await _mapCtrl?.clearCircles();
-    await _mapCtrl?.addCircle(
+    await _drawDestinationMarker(result);
+  }
+
+  Future<void> _drawDestinationMarker(GeoPointModel place) async {
+    final ctrl = _mapCtrl;
+    if (!mounted || ctrl == null) return;
+    await ctrl.clearCircles();
+    if (!mounted || _mapCtrl == null) return;
+    await ctrl.addCircle(
       CircleOptions(
         geometry: LatLng(place.lat, place.lon),
-        circleRadius: 8.0,
+        circleRadius: 8.5,
         circleColor: '#0EA5E9',
         circleStrokeWidth: 2.5,
         circleStrokeColor: '#FFFFFF',
       ),
     );
-    await _mapCtrl?.animateCamera(
-      CameraUpdate.newLatLngZoom(LatLng(place.lat, place.lon), 13.2),
+    if (!mounted || _mapCtrl == null) return;
+    await ctrl.animateCamera(
+      CameraUpdate.newLatLngZoom(LatLng(place.lat, place.lon), 15.0),
     );
   }
 
+  Future<void> _loadStationsOverlay() async {
+    final ctrl = _mapCtrl;
+    if (!mounted || ctrl == null) return;
+    final center = _origin ??
+        const GeoPointModel(lat: AppConfig.defaultLat, lon: AppConfig.defaultLon);
+    try {
+      final stations = await ref.read(apiRepositoryProvider).searchStations(
+            center: center,
+            radiusKm: 5.0,
+          );
+      if (!mounted || _mapCtrl == null) return;
+      for (final st in stations.take(40)) {
+        if (!mounted || _mapCtrl == null) return;
+        await ctrl.addCircle(
+          CircleOptions(
+            geometry: LatLng(st.latitude, st.longitude),
+            circleRadius: 5.5,
+            circleColor: st.stationType == 'ev' ? '#10B981' : '#F59E0B',
+            circleStrokeWidth: 1.5,
+            circleStrokeColor: '#FFFFFF',
+          ),
+        );
+      }
+      if (mounted) setState(() => _stationsShown = true);
+    } catch (_) {}
+  }
+
   Future<void> _planRoute() async {
+    final vehicle = ref.read(selectedVehicleProvider);
+    if (vehicle == null) {
+      await context.push('/vehicles');
+      return;
+    }
     if (_destination == null) {
-      if (_searchCtrl.text.trim().length >= 3) {
-        await _searchPlaces(_searchCtrl.text);
-        if (_suggestions.isNotEmpty) {
-          await _selectDestination(_suggestions.first);
-        }
-      }
-      if (_destination == null) {
-        setState(() => _error = 'Search and choose a destination in Pune first.');
-        return;
-      }
+      await _openPlaceSearch();
+      if (_destination == null) return;
     }
 
     setState(() {
@@ -166,7 +145,6 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
             origin = GeoPointModel(lat: loc.lat, lon: loc.lon, label: 'Current Location');
             _origin = origin;
           } catch (_) {
-            // Honest fallback to Pune center only when GPS permission/service is unavailable
             origin = const GeoPointModel(
               lat: AppConfig.defaultLat,
               lon: AppConfig.defaultLon,
@@ -182,7 +160,6 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
         }
       }
 
-      final vehicle = ref.read(selectedVehicleProvider);
       final plan = await ref.read(apiRepositoryProvider).planRoutes(
             origin: origin,
             destination: _destination!,
@@ -201,39 +178,33 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
   @override
   Widget build(BuildContext context) {
     final tokens = SkipTrafficTheme.tokens(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final vehicle = ref.watch(selectedVehicleProvider);
-    final usableRange = computeEstimatedUsableKm(vehicle);
+    final usableRange = vehicle != null ? computeEstimatedUsableKm(vehicle) : 0.0;
 
     return Scaffold(
       body: Stack(
         children: [
-          // Full-bleed MapLibre street map (OpenFreeMap dark/light vector tiles)
-          MapLibreMap(
-            styleString: AppConfig.mapStyleForBrightness(Theme.of(context).brightness),
-            myLocationEnabled: ref.watch(locationConsentProvider),
-            compassEnabled: false,
-            initialCameraPosition: const CameraPosition(
-              target: LatLng(AppConfig.defaultLat, AppConfig.defaultLon),
-              zoom: AppConfig.defaultZoom,
+          // Full-bleed MapLibre street map isolated inside RepaintBoundary
+          RepaintBoundary(
+            child: MapLibreMap(
+              styleString: AppConfig.mapStyleForBrightness(Theme.of(context).brightness),
+              myLocationEnabled: ref.watch(locationConsentProvider),
+              compassEnabled: false,
+              initialCameraPosition: const CameraPosition(
+                target: LatLng(AppConfig.defaultLat, AppConfig.defaultLon),
+                zoom: AppConfig.defaultZoom,
+              ),
+              onMapCreated: (ctrl) => _mapCtrl = ctrl,
+              onStyleLoadedCallback: () {
+                final dest = _destination;
+                if (dest != null) _drawDestinationMarker(dest);
+                if (!_stationsShown) _loadStationsOverlay();
+              },
             ),
-            onMapCreated: (ctrl) => _mapCtrl = ctrl,
-            onStyleLoadedCallback: () {
-              final dest = _destination;
-              if (dest != null) {
-                _mapCtrl?.addCircle(
-                  CircleOptions(
-                    geometry: LatLng(dest.lat, dest.lon),
-                    circleRadius: 8.0,
-                    circleColor: '#0EA5E9',
-                    circleStrokeWidth: 2.5,
-                    circleStrokeColor: '#FFFFFF',
-                  ),
-                );
-              }
-            },
           ),
 
-          // Top floating translucent search bar + vehicle filter chips
+          // Top floating search bar (opens full-screen Google Maps–style search)
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -243,135 +214,55 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
                 children: [
                   StitchGlassSurface(
                     borderRadius: BorderRadius.circular(999),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    child: Row(
-                      children: [
-                        Icon(Icons.search, color: tokens.electricTeal, size: 22),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: _searchCtrl,
-                            decoration: InputDecoration(
-                              hintText: 'Search destination in Pune...',
-                              hintStyle: TextStyle(color: tokens.onSurfaceVariant, fontSize: 14),
-                              border: InputBorder.none,
-                              isDense: true,
-                            ),
-                            textInputAction: TextInputAction.search,
-                            onChanged: _onSearchChanged,
-                            onSubmitted: _searchPlaces,
-                          ),
-                        ),
-                        if (_searching)
-                          const Padding(
-                            padding: EdgeInsets.only(right: 8),
-                            child: SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                          ),
-                        if (_searchCtrl.text.isNotEmpty)
-                          IconButton(
-                            icon: Icon(Icons.close, size: 18, color: tokens.onSurfaceVariant),
-                            onPressed: () {
-                              _searchDebounce?.cancel();
-                              _searchRequestId++;
-                              setState(() {
-                                _searchCtrl.clear();
-                                _destination = null;
-                                _suggestions = [];
-                                _searching = false;
-                              });
-                            },
-                          )
-                        else
-                          IconButton(
-                            icon: Icon(Icons.history, size: 20, color: tokens.onSurfaceVariant),
-                            tooltip: 'Trip History & Settings',
-                            onPressed: () => context.push('/history'),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    height: 36,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _quickCategories.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, idx) {
-                        final (cat, label, icon) = _quickCategories[idx];
-                        final selected = vehicle.category == cat;
-                        return GestureDetector(
-                          onTap: () => ref.read(selectedVehicleProvider.notifier).selectPresetCategory(cat),
-                          child: StitchGlassSurface(
-                            borderRadius: BorderRadius.circular(999),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            backgroundColor: selected
-                                ? tokens.secondaryContainer.withValues(alpha: 0.92)
-                                : tokens.surfaceContainerLow.withValues(alpha: 0.88),
-                            borderColor: selected ? tokens.electricTeal : tokens.outlineVariant,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  icon,
-                                  size: 14,
-                                  color: selected ? tokens.onSecondaryContainer : tokens.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  label,
-                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                        color: selected
-                                            ? tokens.onSecondaryContainer
-                                            : Theme.of(context).colorScheme.onSurface,
-                                      ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  if (_suggestions.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    StitchGlassSurface(
-                      borderRadius: BorderRadius.circular(18),
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 220),
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: _suggestions.length,
-                          separatorBuilder: (_, _) => Divider(height: 1, color: tokens.outlineVariant),
-                          itemBuilder: (context, idx) {
-                            final place = _suggestions[idx];
-                            return ListTile(
-                              dense: true,
-                              leading: Icon(Icons.place_outlined, color: tokens.electricTeal, size: 20),
-                              title: Text(
-                                place.label ?? '${place.lat}, ${place.lon}',
-                                maxLines: 2,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: _openPlaceSearch,
+                      child: Row(
+                        children: [
+                          Icon(Icons.search, color: tokens.electricTeal, size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Text(
+                                _destination?.label ?? 'Search destination in Pune...',
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: _destination != null
+                                      ? Theme.of(context).colorScheme.onSurface
+                                      : tokens.onSurfaceVariant,
+                                ),
                               ),
-                              onTap: () => _selectDestination(place),
-                            );
-                          },
-                        ),
+                            ),
+                          ),
+                          if (_destination != null)
+                            IconButton(
+                              icon: Icon(Icons.close, size: 18, color: tokens.onSurfaceVariant),
+                              onPressed: () {
+                                setState(() => _destination = null);
+                                _mapCtrl?.clearCircles();
+                              },
+                            )
+                          else
+                            IconButton(
+                              icon: Icon(Icons.history, size: 20, color: tokens.onSurfaceVariant),
+                              tooltip: 'Trip History & Settings',
+                              onPressed: () => context.push('/history'),
+                            ),
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                   if (_error != null) ...[
                     const SizedBox(height: 8),
                     SpatialFloatingTag(
                       icon: Icons.warning_amber_rounded,
                       label: _error!,
                       iconColor: tokens.onErrorContainer,
-                      backgroundColor: tokens.errorContainer.withValues(alpha: 0.94),
+                      backgroundColor: tokens.errorContainer,
                       borderColor: tokens.redCongestion,
                       textColor: tokens.onErrorContainer,
                     ),
@@ -381,7 +272,7 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
             ),
           ),
 
-          // Bottom-right map controls + minimal bottom vehicle & Plan Route capsule
+          // Right map controls + minimal bottom vehicle & Plan Route capsule
           Positioned(
             left: 16,
             right: 16,
@@ -393,6 +284,12 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _CircleMapControl(
+                    icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                    tooltip: 'Switch Theme',
+                    onTap: () => ref.read(themeModeProvider.notifier).toggle(),
+                  ),
+                  const SizedBox(height: 8),
+                  _CircleMapControl(
                     icon: Icons.ev_station,
                     tooltip: 'Nearby Stations',
                     onTap: () => context.push('/stations'),
@@ -401,7 +298,10 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
                   _CircleMapControl(
                     icon: Icons.explore,
                     tooltip: 'Reset North',
-                    onTap: () => _mapCtrl?.animateCamera(CameraUpdate.bearingTo(0)),
+                    onTap: () {
+                      final ctrl = _mapCtrl;
+                      if (mounted && ctrl != null) ctrl.animateCamera(CameraUpdate.bearingTo(0));
+                    },
                   ),
                   const SizedBox(height: 8),
                   _CircleMapControl(
@@ -422,7 +322,14 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
                             onTap: () => context.push('/vehicles'),
                             child: Row(
                               children: [
-                                VehicleThumb(category: vehicle.category, size: 42, radius: 21),
+                                if (vehicle != null)
+                                  VehicleThumb(category: vehicle.category, size: 42, radius: 21)
+                                else
+                                  CircleAvatar(
+                                    radius: 21,
+                                    backgroundColor: tokens.surfaceContainerHigh,
+                                    child: Icon(Icons.directions_car_outlined, color: tokens.electricTeal),
+                                  ),
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Column(
@@ -430,13 +337,17 @@ class _RoutePlannerScreenState extends ConsumerState<RoutePlannerScreen> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
-                                        '${vehicle.displayName} · ${vehicle.levelPct.round()}%',
+                                        vehicle != null
+                                            ? '${vehicle.displayName} · ${formatVehicleLevel(vehicle)}'
+                                            : 'Select Vehicle',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: Theme.of(context).textTheme.titleMedium?.copyWith(fontSize: 15),
                                       ),
                                       Text(
-                                        'Est. ${usableRange.round()} km range',
+                                        vehicle != null
+                                            ? 'Est. ${usableRange.round()} km range'
+                                            : 'Tap to choose or add a vehicle',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: Theme.of(context)

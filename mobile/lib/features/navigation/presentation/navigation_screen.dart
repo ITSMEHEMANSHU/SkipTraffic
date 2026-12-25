@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
@@ -23,6 +24,8 @@ class NavigationScreen extends ConsumerStatefulWidget {
 class _NavigationScreenState extends ConsumerState<NavigationScreen> {
   StreamSubscription<Position>? _sub;
   MapLibreMapController? _mapCtrl;
+  Symbol? _vehicleSymbol;
+  bool _puckReady = false;
   double? _distanceRemainingKm;
   double? _etaSeconds;
   double? _energyRemaining;
@@ -39,13 +42,49 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
     _startGpsUpdates();
   }
 
+  Future<void> _registerVehiclePuck(String category) async {
+    final ctrl = _mapCtrl;
+    if (!mounted || ctrl == null) return;
+    try {
+      final data = await rootBundle.load(vehicleAssetPath(category));
+      if (!mounted || _mapCtrl == null) return;
+      await ctrl.addImage('vehicle_puck', data.buffer.asUint8List());
+      _puckReady = true;
+    } catch (_) {
+      _puckReady = false;
+    }
+  }
+
+  Future<void> _updateVehiclePuck(double lat, double lon, double heading) async {
+    final ctrl = _mapCtrl;
+    if (!mounted || ctrl == null || !_puckReady) return;
+    final pos = LatLng(lat, lon);
+    final rot = heading >= 0 ? heading : 0.0;
+    if (_vehicleSymbol == null) {
+      _vehicleSymbol = await ctrl.addSymbol(
+        SymbolOptions(
+          geometry: pos,
+          iconImage: 'vehicle_puck',
+          iconSize: 0.12,
+          iconRotate: rot,
+        ),
+      );
+    } else {
+      await ctrl.updateSymbol(
+        _vehicleSymbol!,
+        SymbolOptions(geometry: pos, iconRotate: rot),
+      );
+    }
+  }
+
   Future<void> _drawActiveRoute(String polyline) async {
     final ctrl = _mapCtrl;
-    if (ctrl == null || polyline.isEmpty) return;
+    if (!mounted || ctrl == null || polyline.isEmpty) return;
     await ctrl.clearLines();
+    if (!mounted || _mapCtrl == null) return;
     await ctrl.clearCircles();
     final pts = decodePolyline6(polyline).map((p) => LatLng(p.lat, p.lon)).toList();
-    if (pts.isEmpty) return;
+    if (pts.isEmpty || !mounted || _mapCtrl == null) return;
     await ctrl.addLine(
       LineOptions(
         geometry: pts,
@@ -54,7 +93,14 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
         lineOpacity: 0.95,
       ),
     );
-    await ctrl.animateCamera(CameraUpdate.newLatLngZoom(pts.first, 15.0));
+    if (!mounted || _mapCtrl == null) return;
+    await _updateVehiclePuck(pts.first.latitude, pts.first.longitude, 0.0);
+    if (!mounted || _mapCtrl == null) return;
+    await ctrl.animateCamera(
+      CameraUpdate.newCameraPosition(
+        CameraPosition(target: pts.first, zoom: 16.5, tilt: 48.0),
+      ),
+    );
   }
 
   void _startGpsUpdates() {
@@ -68,9 +114,21 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
 
     _sub = ref.read(locationServiceProvider).positionStream().listen(
       (pos) async {
-        await _mapCtrl?.animateCamera(
-          CameraUpdate.newLatLng(LatLng(pos.latitude, pos.longitude)),
-        );
+        final ctrl = _mapCtrl;
+        if (mounted && ctrl != null) {
+          await _updateVehiclePuck(pos.latitude, pos.longitude, pos.heading);
+          if (!mounted || _mapCtrl == null) return;
+          await ctrl.animateCamera(
+            CameraUpdate.newCameraPosition(
+              CameraPosition(
+                target: LatLng(pos.latitude, pos.longitude),
+                zoom: 16.5,
+                tilt: 48.0,
+                bearing: pos.heading >= 0 ? pos.heading : 0.0,
+              ),
+            ),
+          );
+        }
         try {
           final resp = await ref.read(apiRepositoryProvider).sendLocationUpdate(
                 tripId: trip.tripId,
@@ -141,6 +199,7 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
 
   @override
   void dispose() {
+    _mapCtrl = null;
     _sub?.cancel();
     super.dispose();
   }
@@ -171,22 +230,31 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
     final etaClock = '$hour12:$minPad $ampm';
 
     final remEnergy = _energyRemaining ?? trip.currentEnergyLevel;
-    final remPct = vehicle.capacity > 0 ? ((remEnergy / vehicle.capacity) * 100.0).round() : 0;
-    final reserveOk = remPct >= vehicle.reserveThresholdPct;
+    final cap = vehicle?.capacity ?? 0.0;
+    final remPct = cap > 0 ? ((remEnergy / cap) * 100.0).round() : 0;
+    final reserveThreshold = vehicle?.reserveThresholdPct ?? 15.0;
+    final reserveOk = remPct >= reserveThreshold;
+    final isEv = (vehicle?.powertrain ?? (trip.energyUnit == 'kWh' ? 'electric' : 'petrol')) == 'electric';
 
     return Scaffold(
       body: Stack(
         children: [
-          MapLibreMap(
-            styleString: AppConfig.mapStyleForBrightness(Theme.of(context).brightness),
-            myLocationEnabled: ref.watch(locationConsentProvider),
-            compassEnabled: false,
-            initialCameraPosition: CameraPosition(
-              target: LatLng(trip.origin.lat, trip.origin.lon),
-              zoom: 15.0,
+          RepaintBoundary(
+            child: MapLibreMap(
+              styleString: AppConfig.mapStyleForBrightness(Theme.of(context).brightness),
+              myLocationEnabled: !_puckReady && ref.watch(locationConsentProvider),
+              compassEnabled: false,
+              initialCameraPosition: CameraPosition(
+                target: LatLng(trip.origin.lat, trip.origin.lon),
+                zoom: 16.2,
+                tilt: 48.0,
+              ),
+              onMapCreated: (ctrl) => _mapCtrl = ctrl,
+              onStyleLoadedCallback: () async {
+                await _registerVehiclePuck(vehicle?.category ?? 'electric_two_wheeler');
+                await _drawActiveRoute(trip.encodedPolyline);
+              },
             ),
-            onMapCreated: (ctrl) => _mapCtrl = ctrl,
-            onStyleLoadedCallback: () => _drawActiveRoute(trip.encodedPolyline),
           ),
 
           // Top slim floating maneuver banner
@@ -289,13 +357,15 @@ class _NavigationScreenState extends ConsumerState<NavigationScreen> {
                           Row(
                             children: [
                               Icon(
-                                Icons.battery_charging_full,
+                                isEv ? Icons.battery_charging_full : Icons.local_gas_station,
                                 size: 15,
                                 color: reserveOk ? tokens.greenFeasible : tokens.amberWarning,
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                '$remPct% (${reserveOk ? "Reserve OK" : "Low Reserve"})',
+                                isEv
+                                    ? '$remPct% (${reserveOk ? "Reserve OK" : "Low Reserve"})'
+                                    : '${remEnergy.toStringAsFixed(1)} L (${reserveOk ? "Reserve OK" : "Low Reserve"})',
                                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                       color: reserveOk
                                           ? tokens.onSuccessContainer

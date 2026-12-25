@@ -2,13 +2,15 @@ class GeoPointModel {
   final double lat;
   final double lon;
   final String? label;
+  final String? subtitle;
 
-  const GeoPointModel({required this.lat, required this.lon, this.label});
+  const GeoPointModel({required this.lat, required this.lon, this.label, this.subtitle});
 
   factory GeoPointModel.fromJson(Map<String, dynamic> json) => GeoPointModel(
         lat: (json['lat'] as num).toDouble(),
         lon: (json['lon'] as num).toDouble(),
         label: json['label'] as String?,
+        subtitle: json['subtitle'] as String?,
       );
 
   Map<String, dynamic> toJson() => {

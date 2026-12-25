@@ -147,7 +147,7 @@ class _TripHistoryScreenState extends ConsumerState<TripHistoryScreen> {
                   children: [
                     Row(
                       children: [
-                        VehicleThumb(category: vehicle.category, size: 46, radius: 10),
+                        VehicleThumb(category: vehicle?.category ?? 'electric_two_wheeler', size: 46, radius: 10),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(

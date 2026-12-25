@@ -13,7 +13,7 @@ class AppDatabase extends GeneratedDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   Iterable<TableInfo<Table, dynamic>> get allTables => const [];
@@ -41,6 +41,30 @@ class AppDatabase extends GeneratedDatabase {
               started_at TEXT NOT NULL
             )
           ''');
+          await customStatement('''
+            CREATE TABLE IF NOT EXISTS recent_searches (
+              place_key TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              subtitle TEXT,
+              lat REAL NOT NULL,
+              lon REAL NOT NULL,
+              searched_at TEXT NOT NULL
+            )
+          ''');
+        },
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            await customStatement('''
+              CREATE TABLE IF NOT EXISTS recent_searches (
+                place_key TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                subtitle TEXT,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL,
+                searched_at TEXT NOT NULL
+              )
+            ''');
+          }
         },
       );
 
@@ -73,6 +97,39 @@ class AppDatabase extends GeneratedDatabase {
       'SELECT * FROM cached_trips ORDER BY started_at DESC LIMIT 50',
     ).get();
     return rows.map((r) => r.data).toList();
+  }
+
+  Future<void> saveRecentSearch(GeoPointModel place) async {
+    final key = '${place.lat.toStringAsFixed(4)}:${place.lon.toStringAsFixed(4)}';
+    final name = place.label ?? key;
+    await customStatement(
+      '''
+      INSERT INTO recent_searches (place_key, name, subtitle, lat, lon, searched_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(place_key) DO UPDATE SET
+        name = excluded.name,
+        subtitle = excluded.subtitle,
+        searched_at = excluded.searched_at
+      ''',
+      [key, name, place.subtitle, place.lat, place.lon, DateTime.now().toIso8601String()],
+    );
+  }
+
+  Future<List<GeoPointModel>> getRecentSearches({int limit = 10}) async {
+    final rows = await customSelect(
+      'SELECT name, subtitle, lat, lon FROM recent_searches ORDER BY searched_at DESC LIMIT ?',
+      variables: [Variable.withInt(limit)],
+    ).get();
+    return rows
+        .map(
+          (r) => GeoPointModel(
+            lat: (r.data['lat'] as num).toDouble(),
+            lon: (r.data['lon'] as num).toDouble(),
+            label: r.data['name'] as String?,
+            subtitle: r.data['subtitle'] as String?,
+          ),
+        )
+        .toList();
   }
 }
 

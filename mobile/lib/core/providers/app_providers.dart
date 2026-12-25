@@ -36,78 +36,39 @@ final integrationsHealthProvider = FutureProvider<Map<String, dynamic>>((ref) as
   return ref.watch(apiRepositoryProvider).getIntegrationsHealth();
 });
 
-/// Default starter profiles matching the 4 Stitch vehicle presets.
-VehicleModel defaultPresetForCategory(String category) {
-  switch (category) {
-    case 'petrol_two_wheeler':
-      return const VehicleModel(
-        category: 'petrol_two_wheeler',
-        powertrain: 'petrol',
-        manufacturer: 'Honda',
-        modelName: 'Activa 6G',
-        capacity: 5.3,
-        currentLevel: 2.5,
-        efficiencyValue: 45.0,
-        efficiencyUnit: 'km/L',
-        reserveThresholdPct: 15.0,
-        compatibleFuels: ['petrol'],
-        estimatedUsableRangeKm: 76.7,
-      );
-    case 'electric_car':
-      return const VehicleModel(
-        category: 'electric_car',
-        powertrain: 'electric',
-        manufacturer: 'Tata',
-        modelName: 'Nexon EV',
-        capacity: 40.5,
-        currentLevel: 15.4,
-        efficiencyValue: 0.145,
-        efficiencyUnit: 'kWh/km',
-        reserveThresholdPct: 15.0,
-        evConnectors: ['CCS2', 'Type2'],
-        maxChargingKw: 30.0,
-        estimatedUsableRangeKm: 64.3,
-      );
-    case 'petrol_car':
-      return const VehicleModel(
-        category: 'petrol_car',
-        powertrain: 'petrol',
-        manufacturer: 'Hyundai',
-        modelName: 'i20',
-        capacity: 37.0,
-        currentLevel: 14.0,
-        efficiencyValue: 16.5,
-        efficiencyUnit: 'km/L',
-        reserveThresholdPct: 15.0,
-        compatibleFuels: ['petrol'],
-        estimatedUsableRangeKm: 139.4,
-      );
-    case 'electric_two_wheeler':
-    default:
-      return const VehicleModel(
-        category: 'electric_two_wheeler',
-        powertrain: 'electric',
-        manufacturer: 'Ather',
-        modelName: '450X',
-        capacity: 3.7,
-        currentLevel: 1.4,
-        efficiencyValue: 0.032,
-        efficiencyUnit: 'kWh/km',
-        reserveThresholdPct: 15.0,
-        evConnectors: ['Type2', 'Indian 15A'],
-        maxChargingKw: 3.3,
-        estimatedUsableRangeKm: 26.4,
-      );
+final savedVehiclesProvider = FutureProvider<List<VehicleModel>>((ref) async {
+  try {
+    return await ref.watch(apiRepositoryProvider).listVehicles();
+  } catch (_) {
+    return const [];
   }
-}
+});
 
 class ThemeModeNotifier extends Notifier<ThemeMode> {
   @override
-  ThemeMode build() => ThemeMode.dark;
+  ThemeMode build() {
+    _restore();
+    return ThemeMode.dark;
+  }
 
-  void toggle() => state = state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+  Future<void> _restore() async {
+    try {
+      final saved = await ref.read(secureStorageProvider).getThemeMode();
+      if (saved == 'light') state = ThemeMode.light;
+      if (saved == 'dark') state = ThemeMode.dark;
+    } catch (_) {}
+  }
 
-  void setMode(ThemeMode mode) => state = mode;
+  void toggle() {
+    final next = state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    state = next;
+    ref.read(secureStorageProvider).saveThemeMode(next == ThemeMode.dark ? 'dark' : 'light');
+  }
+
+  void setMode(ThemeMode mode) {
+    state = mode;
+    ref.read(secureStorageProvider).saveThemeMode(mode == ThemeMode.dark ? 'dark' : 'light');
+  }
 }
 
 final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
@@ -132,25 +93,25 @@ final locationConsentProvider = NotifierProvider<BoolSettingNotifier, bool>(
   () => BoolSettingNotifier(true),
 );
 
-class SelectedVehicleNotifier extends Notifier<VehicleModel> {
+class SelectedVehicleNotifier extends Notifier<VehicleModel?> {
   @override
-  VehicleModel build() => defaultPresetForCategory('electric_two_wheeler');
+  VehicleModel? build() => null;
 
-  void select(VehicleModel vehicle) {
+  void select(VehicleModel? vehicle) {
     state = vehicle;
-  }
-
-  void selectPresetCategory(String category) {
-    state = defaultPresetForCategory(category);
+    if (vehicle?.id != null) {
+      ref.read(secureStorageProvider).saveSelectedVehicleId(vehicle!.id!);
+    }
   }
 
   void updateCurrentLevel(double level) {
-    state = state.copyWith(currentLevel: level.clamp(0.0, state.capacity));
+    if (state == null) return;
+    state = state!.copyWith(currentLevel: level.clamp(0.0, state!.capacity));
   }
 }
 
 final selectedVehicleProvider =
-    NotifierProvider<SelectedVehicleNotifier, VehicleModel>(
+    NotifierProvider<SelectedVehicleNotifier, VehicleModel?>(
   SelectedVehicleNotifier.new,
 );
 
