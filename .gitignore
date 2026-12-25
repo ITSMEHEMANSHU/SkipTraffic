@@ -64,3 +64,5 @@ mobile/coverage/
 *.swo
 .DS_Store
 Thumbs.db
+
+infrastructure/valhalla/data/
