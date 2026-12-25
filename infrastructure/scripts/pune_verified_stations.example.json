@@ -1,0 +1,35 @@
+[
+  {
+    "external_id": "pune:verified:example-ev-001",
+    "source": "manual_verified_pune",
+    "name": "REPLACE_WITH_VERIFIED_EV_STATION_NAME",
+    "station_type": "ev",
+    "latitude": 18.5308,
+    "longitude": 73.8475,
+    "operator": "REPLACE_OPERATOR",
+    "address": "Shivajinagar, Pune",
+    "opening_hours": "24/7",
+    "connectors": [
+      {
+        "connector_type": "CCS2",
+        "power_kw": 30.0,
+        "quantity": 2,
+        "current_type": "DC"
+      }
+    ],
+    "fuel_types": []
+  },
+  {
+    "external_id": "pune:verified:example-petrol-001",
+    "source": "manual_verified_pune",
+    "name": "REPLACE_WITH_VERIFIED_PETROL_PUMP_NAME",
+    "station_type": "petrol",
+    "latitude": 18.5590,
+    "longitude": 73.7868,
+    "brand": "HPCL",
+    "address": "Baner, Pune",
+    "opening_hours": "06:00-23:00",
+    "connectors": [],
+    "fuel_types": ["petrol", "diesel"]
+  }
+]
