@@ -66,3 +66,7 @@ mobile/coverage/
 Thumbs.db
 
 infrastructure/valhalla/data/
+
+# Stitch UI HTML/PNG design exports
+stitch_skiptraffic_navigation_ui/
+
