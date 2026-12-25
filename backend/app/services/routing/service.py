@@ -315,7 +315,7 @@ class RoutingService:
                 radius_km=max(radius_km, 5.0),
                 station_type=station_type,
                 required_connectors=spec.ev_connectors if spec.powertrain == "electric" else None,
-                required_fuels=spec.compatible_fuels if spec.powertrain == "petrol" else None,
+                required_fuels=spec.compatible_fuels if spec.powertrain in ("petrol", "diesel") else None,
                 session=session,
             )
         except Exception as exc:

@@ -83,7 +83,7 @@ def estimate_base_segment_energy(
     """
     if distance_km <= 0.0:
         return 0.0
-    if spec.powertrain == "petrol":
+    if spec.powertrain in ("petrol", "diesel"):
         if spec.efficiency_value <= 0:
             raise ValueError("Petrol mileage (km/L) must be positive")
         return distance_km / spec.efficiency_value
@@ -296,7 +296,7 @@ def evaluate_route_energy(
         segments=segments,
         assumptions={
             "powertrain": spec.powertrain,
-            "formula": "distance / mileage" if spec.powertrain == "petrol" else "distance * consumption_per_km",
+            "formula": "distance / mileage" if spec.powertrain in ("petrol", "diesel") else "distance * consumption_per_km",
             "efficiency_value": spec.efficiency_value,
             "reserve_threshold_pct": spec.reserve_threshold_pct,
             "speed_adjustment": True,
@@ -310,7 +310,7 @@ def evaluate_route_energy(
 
 def estimate_max_range_km(spec: VehicleEnergySpec) -> dict[str, float | str]:
     """Calculate total and usable range from current energy level under baseline formula."""
-    if spec.powertrain == "petrol":
+    if spec.powertrain in ("petrol", "diesel"):
         total_km = spec.current_level * spec.efficiency_value
         usable_km = spec.usable_energy * spec.efficiency_value
     else:

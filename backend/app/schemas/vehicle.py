@@ -44,11 +44,11 @@ class VehicleBase(BaseModel):
     def validate_vehicle_consistency(self) -> "VehicleBase":
         if self.current_level > self.capacity:
             raise ValueError("current_level cannot exceed capacity")
-        if self.powertrain == "petrol":
+        if self.powertrain in ("petrol", "diesel"):
             if self.efficiency_unit is None:
                 self.efficiency_unit = "km/L"
             if not self.compatible_fuels:
-                self.compatible_fuels = [self.fuel_type or "petrol"]
+                self.compatible_fuels = [self.fuel_type or self.powertrain]
         else:
             if self.efficiency_unit is None:
                 self.efficiency_unit = "kWh/km"

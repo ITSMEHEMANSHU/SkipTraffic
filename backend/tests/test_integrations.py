@@ -263,3 +263,186 @@ async def test_corridor_station_lookup_never_calls_overpass_without_postgis_sess
         session=None,
     )
     assert stations == []
+
+
+@pytest.mark.asyncio
+async def test_open_charge_map_parses_ev_station_and_connectors():
+    from app.integrations.openchargemap.client import OpenChargeMapClient
+
+    mock_pois = [
+        {
+            "ID": 77123,
+            "AddressInfo": {
+                "Title": "Tata Power Charging Baner",
+                "AddressLine1": "Baner Road",
+                "Town": "Pune",
+                "StateOrProvince": "Maharashtra",
+                "Latitude": 18.559,
+                "Longitude": 73.7868,
+            },
+            "OperatorInfo": {"Title": "Tata Power"},
+            "Connections": [
+                {
+                    "ConnectionType": {"Title": "CCS (Type 2)"},
+                    "PowerKW": 30,
+                    "Quantity": 2,
+                    "CurrentType": {"Title": "DC"},
+                },
+                {
+                    "ConnectionType": {"Title": "Type 2 (Socket Only)"},
+                    "PowerKW": 7.4,
+                    "Quantity": 1,
+                    "CurrentType": {"Title": "AC (Single-Phase)"},
+                },
+            ],
+        }
+    ]
+    settings = Settings(
+        open_charge_map_api_key="test-ocm-key",
+        open_charge_map_url="https://ocm.test/v3/poi",
+        http_max_retries=0,
+    )
+    async with httpx.AsyncClient() as client:
+        with respx.mock:
+            respx.get("https://ocm.test/v3/poi").mock(
+                return_value=httpx.Response(200, json=mock_pois)
+            )
+            stations = await OpenChargeMapClient(settings, http_client=client).discover_ev_stations(
+                18.35, 73.65, 18.75, 74.05
+            )
+    assert len(stations) == 1
+    st = stations[0]
+    assert st.external_id == "ocm:77123"
+    assert st.source == "open_charge_map"
+    assert st.station_type == "ev"
+    assert st.verification_status == "mapped"
+    assert st.availability_status == "unknown"
+    assert [c.connector_type for c in st.connectors] == ["CCS2", "Type2"]
+    assert st.connectors[0].power_kw == pytest.approx(30.0)
+    assert st.connectors[0].current_type == "DC"
+
+
+@pytest.mark.asyncio
+async def test_open_charge_map_missing_key_raises_not_configured():
+    from app.core.exceptions import ServiceNotConfiguredError
+    from app.integrations.openchargemap.client import OpenChargeMapClient
+
+    settings = Settings(open_charge_map_api_key="")
+    with pytest.raises(ServiceNotConfiguredError):
+        await OpenChargeMapClient(settings).discover_ev_stations(18.35, 73.65, 18.75, 74.05)
+
+
+def test_overpass_broad_tags_private_filter_and_operator_inference():
+    from datetime import datetime, timezone
+
+    from app.integrations.overpass.client import _parse_osm_element
+
+    now = datetime.now(timezone.utc)
+
+    # Petrol pump with fuel:electricity=yes -> mixed
+    mixed = _parse_osm_element(
+        {
+            "type": "way",
+            "id": 2001,
+            "center": {"lat": 18.59, "lon": 73.76},
+            "tags": {"amenity": "fuel", "brand": "Tata Power", "fuel:electricity": "yes"},
+        },
+        now,
+    )
+    assert mixed is not None
+    assert mixed.station_type == "mixed"
+    assert "petrol" in mixed.fuel_types
+    assert {c.connector_type for c in mixed.connectors} == {"Type2", "CCS2"}
+    assert mixed.raw_tags.get("_connectors_inferred") is True
+
+    # Private charger -> filtered out
+    private = _parse_osm_element(
+        {
+            "type": "node",
+            "id": 2002,
+            "lat": 18.59,
+            "lon": 73.74,
+            "tags": {"amenity": "charging_station", "access": "private"},
+        },
+        now,
+    )
+    assert private is None
+
+    # Standalone socket:ccs2 node without amenity=charging_station -> detected as EV
+    socket_only = _parse_osm_element(
+        {
+            "type": "node",
+            "id": 2003,
+            "lat": 18.56,
+            "lon": 73.78,
+            "tags": {"socket:ccs2": "2", "socket:ccs2:output": "60 kW"},
+        },
+        now,
+    )
+    assert socket_only is not None
+    assert socket_only.station_type == "ev"
+    assert socket_only.connectors[0].connector_type == "CCS2"
+    assert socket_only.connectors[0].power_kw == pytest.approx(60.0)
+
+    # Ather without socket tags -> inferred 2W connectors
+    ather = _parse_osm_element(
+        {
+            "type": "node",
+            "id": 2004,
+            "lat": 18.53,
+            "lon": 73.84,
+            "tags": {"amenity": "charging_station", "operator": "Ather Energy"},
+        },
+        now,
+    )
+    assert ather is not None
+    assert {c.connector_type for c in ather.connectors} == {"Type2", "Indian 15A"}
+    assert ather.raw_tags.get("_connectors_inferred") is True
+
+
+def test_import_deduplicate_stations_within_50m():
+    import sys
+    from pathlib import Path
+
+    from app.integrations.overpass.client import DiscoveredConnector, DiscoveredStation
+
+    scripts_dir = str(Path(__file__).resolve().parents[2] / "infrastructure" / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from import_pune_stations import deduplicate_stations
+
+    osm_station = DiscoveredStation(
+        external_id="osm:node:1",
+        source="osm_overpass",
+        name="EV Point",
+        station_type="ev",
+        latitude=18.55900,
+        longitude=73.78680,
+        verification_status="mapped",
+        connectors=[],
+    )
+    # ~11m away with verified metadata & connectors -> should win
+    verified_station = DiscoveredStation(
+        external_id="pune:verified:1",
+        source="manual_verified_pune",
+        name="Tata Power Baner",
+        station_type="ev",
+        latitude=18.55910,
+        longitude=73.78680,
+        verification_status="verified",
+        connectors=[DiscoveredConnector("CCS2", power_kw=30.0, current_type="DC")],
+    )
+    # ~2km away -> kept separately
+    far_station = DiscoveredStation(
+        external_id="osm:node:2",
+        source="osm_overpass",
+        name="Wakad EV",
+        station_type="ev",
+        latitude=18.57900,
+        longitude=73.78680,
+        verification_status="mapped",
+    )
+
+    result = deduplicate_stations([osm_station, verified_station, far_station], threshold_m=50.0)
+    assert len(result) == 2
+    assert {s.external_id for s in result} == {"pune:verified:1", "osm:node:2"}

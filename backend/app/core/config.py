@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     overpass_timeout_seconds: float = 25.0
     overpass_user_agent: str = "SkipTraffic/1.0 (energy-aware routing backend)"
 
+    open_charge_map_api_key: str = ""
+    open_charge_map_url: str = "https://api.openchargemap.io/v3/poi"
+    open_charge_map_timeout_seconds: float = 15.0
+
     tomtom_api_key: str = ""
     tomtom_base_url: str = "https://api.tomtom.com"
     tomtom_timeout_seconds: float = 10.0
@@ -111,6 +115,10 @@ class Settings(BaseSettings):
     @property
     def is_tomtom_configured(self) -> bool:
         return bool(self.tomtom_api_key.strip())
+
+    @property
+    def is_open_charge_map_configured(self) -> bool:
+        return bool(self.open_charge_map_api_key.strip())
 
     @property
     def is_supabase_auth_configured(self) -> bool:

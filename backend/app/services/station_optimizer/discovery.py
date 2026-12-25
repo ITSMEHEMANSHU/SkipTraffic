@@ -82,7 +82,7 @@ def filter_compatible_stations(
     for st in stations:
         if powertrain == "electric" and st.station_type not in ("ev", "mixed"):
             continue
-        if powertrain == "petrol" and st.station_type not in ("petrol", "mixed"):
+        if powertrain in ("petrol", "diesel") and st.station_type not in ("petrol", "mixed"):
             continue
 
         if powertrain == "electric" and norm_conns:
@@ -91,7 +91,7 @@ def filter_compatible_stations(
             if st_conns and st_conns.isdisjoint(norm_conns):
                 continue
 
-        if powertrain == "petrol" and norm_fuels:
+        if powertrain in ("petrol", "diesel") and norm_fuels:
             st_fuels = {f.lower().strip() for f in st.fuel_types}
             if st_fuels and st_fuels.isdisjoint(norm_fuels):
                 continue

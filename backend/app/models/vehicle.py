@@ -48,6 +48,7 @@ class Vehicle(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "petrol_two_wheeler",
             "electric_two_wheeler",
             "petrol_car",
+            "diesel_car",
             "electric_car",
             "other",
             name="vehicle_category_enum",
@@ -55,7 +56,7 @@ class Vehicle(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     powertrain: Mapped[str] = mapped_column(
-        Enum("petrol", "electric", name="powertrain_enum"),
+        Enum("petrol", "diesel", "electric", name="powertrain_enum"),
         nullable=False,
     )
     manufacturer: Mapped[str] = mapped_column(String(100), nullable=False)

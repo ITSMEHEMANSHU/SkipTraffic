@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 OSM_CONNECTOR_MAP: dict[str, tuple[str, str]] = {
     "socket:type2": ("Type2", "AC"),
     "socket:type2_combo": ("CCS2", "DC"),
+    "socket:ccs2": ("CCS2", "DC"),
     "socket:ccs": ("CCS2", "DC"),
     "socket:chademo": ("CHAdeMO", "DC"),
     "socket:gb_dc": ("GB/T DC", "DC"),
@@ -81,8 +82,39 @@ def _parse_kw(value: str | None) -> float | None:
         return None
 
 
+def _has_positive_socket_tag(tags: dict[str, Any]) -> bool:
+    for tag_key in OSM_CONNECTOR_MAP:
+        raw_val = tags.get(tag_key)
+        if raw_val and str(raw_val).lower() not in ("no", "0", "false"):
+            return True
+    return False
+
+
+def _infer_operator_connectors(tags: dict[str, Any]) -> list[DiscoveredConnector]:
+    """Infer default EV connectors when OSM omits socket:* tags (clearly flagged)."""
+    haystack = " ".join(
+        str(tags.get(k, "")) for k in ("operator", "brand", "name")
+    ).lower()
+    if "ather" in haystack:
+        return [
+            DiscoveredConnector(connector_type="Type2", power_kw=3.3, quantity=1, current_type="AC"),
+            DiscoveredConnector(connector_type="Indian 15A", power_kw=3.3, quantity=1, current_type="AC"),
+        ]
+    if any(op in haystack for op in ("tata power", "statiq", "jio-bp", "jiobp", "chargezone", "zeon")):
+        return [
+            DiscoveredConnector(connector_type="Type2", power_kw=7.4, quantity=1, current_type="AC"),
+            DiscoveredConnector(connector_type="CCS2", power_kw=30.0, quantity=1, current_type="DC"),
+        ]
+    return []
+
+
 def _parse_osm_element(element: dict[str, Any], fetched_at: datetime) -> DiscoveredStation | None:
     tags = element.get("tags") or {}
+    # Skip explicitly private / inaccessible chargers for public routing
+    access_tag = str(tags.get("access", "")).strip().lower()
+    if access_tag in ("private", "no"):
+        return None
+
     lat = element.get("lat")
     lon = element.get("lon")
     if lat is None or lon is None:
@@ -94,7 +126,9 @@ def _parse_osm_element(element: dict[str, Any], fetched_at: datetime) -> Discove
 
     amenity = tags.get("amenity", "")
     is_fuel = amenity == "fuel"
-    is_ev = amenity == "charging_station"
+    has_electricity_fuel = str(tags.get("fuel:electricity", "")).strip().lower() == "yes"
+    has_socket = _has_positive_socket_tag(tags)
+    is_ev = amenity == "charging_station" or has_electricity_fuel or has_socket
     if not is_fuel and not is_ev:
         return None
 
@@ -109,12 +143,13 @@ def _parse_osm_element(element: dict[str, Any], fetched_at: datetime) -> Discove
     ]
     address = ", ".join(p for p in address_parts if p) or None
 
+    raw_tags = dict(tags)
     connectors: list[DiscoveredConnector] = []
     if is_ev:
         for tag_key, (conn_name, current_type) in OSM_CONNECTOR_MAP.items():
             raw_val = tags.get(tag_key)
-            if raw_val and raw_val.lower() not in ("no", "0", "false"):
-                qty = int(raw_val) if raw_val.isdigit() else 1
+            if raw_val and str(raw_val).lower() not in ("no", "0", "false"):
+                qty = int(raw_val) if str(raw_val).isdigit() else 1
                 power_kw = _parse_kw(tags.get(f"{tag_key}:output") or tags.get("charging:power"))
                 connectors.append(
                     DiscoveredConnector(
@@ -124,6 +159,11 @@ def _parse_osm_element(element: dict[str, Any], fetched_at: datetime) -> Discove
                         current_type=current_type,
                     )
                 )
+        if not connectors:
+            inferred = _infer_operator_connectors(tags)
+            if inferred:
+                connectors.extend(inferred)
+                raw_tags["_connectors_inferred"] = True
 
     fuel_types: list[str] = []
     if is_fuel:
@@ -153,7 +193,7 @@ def _parse_osm_element(element: dict[str, Any], fetched_at: datetime) -> Discove
         connectors=connectors,
         fuel_types=fuel_types,
         fetched_at=fetched_at,
-        raw_tags=tags,
+        raw_tags=raw_tags,
     )
 
 
@@ -182,7 +222,16 @@ class OverpassClient:
         if station_type in ("all", "petrol"):
             filters.append(f'nwr["amenity"="fuel"]({bbox});')
         if station_type in ("all", "ev"):
-            filters.append(f'nwr["amenity"="charging_station"]({bbox});')
+            filters.extend(
+                [
+                    f'nwr["amenity"="charging_station"]({bbox});',
+                    f'nwr["fuel:electricity"="yes"]({bbox});',
+                    f'nwr["socket:type2"]({bbox});',
+                    f'nwr["socket:ccs2"]({bbox});',
+                    f'nwr["socket:type2_combo"]({bbox});',
+                    f'nwr["socket:chademo"]({bbox});',
+                ]
+            )
         body = "\n  ".join(filters)
         return f"[out:json][timeout:25];\n(\n  {body}\n);\nout center tags;"
 

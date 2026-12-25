@@ -71,7 +71,7 @@ def _estimate_replenish(
     energy_needed_for_rest: float,
 ) -> tuple[float, float, float, float | None]:
     """Return (replenish_amount, energy_on_departure, duration_s, charging_kw_assumed)."""
-    if spec.powertrain == "petrol":
+    if spec.powertrain in ("petrol", "diesel"):
         target = min(spec.capacity, max(spec.capacity * DEFAULT_PETROL_TARGET_RATIO, energy_needed_for_rest + spec.reserve_level))
         replenish = max(0.0, target - energy_on_arrival)
         return replenish, energy_on_arrival + replenish, DEFAULT_PETROL_STOP_DURATION_S, None
@@ -151,7 +151,7 @@ def optimise_station_stops(
         candidate_stations,
         powertrain=spec.powertrain,
         required_connectors=spec.ev_connectors if spec.powertrain == "electric" else None,
-        required_fuels=spec.compatible_fuels if spec.powertrain == "petrol" else None,
+        required_fuels=spec.compatible_fuels if spec.powertrain in ("petrol", "diesel") else None,
     )
     if not compatible:
         notes.append(

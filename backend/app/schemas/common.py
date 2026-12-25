@@ -23,10 +23,11 @@ VehicleCategory = Literal[
     "petrol_two_wheeler",
     "electric_two_wheeler",
     "petrol_car",
+    "diesel_car",
     "electric_car",
     "other",
 ]
-Powertrain = Literal["petrol", "electric"]
+Powertrain = Literal["petrol", "diesel", "electric"]
 StationType = Literal["petrol", "ev", "mixed"]
 VerificationStatus = Literal[
     "mapped",
