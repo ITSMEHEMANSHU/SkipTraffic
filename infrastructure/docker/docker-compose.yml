@@ -1,0 +1,26 @@
+
+services:
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    container_name: skiptraffic-valhalla
+    ports:
+      - "8002:8002"
+    volumes:
+      - ../valhalla/data:/custom_files
+    environment:
+      - tile_urls=
+      - use_tiles_ignore_pbf=False
+      - force_rebuild=False
+      - build_elevation=False
+      - build_admins=True
+      - build_time_zones=True
+      - build_tar=True
+      - serve_tiles=True
+      - server_threads=2
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8002/status || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
